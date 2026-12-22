@@ -5,7 +5,7 @@ import DocsLayout from '../layouts/DocsLayout.astro';
 <DocsLayout
     page="install"
     title="dotstate — installation guide"
-    description="Install dotstate with the install script, Homebrew, or Cargo. A single Rust binary, no runtime dependencies."
+    description="Install dotstate with the install script, Homebrew, Cargo, or Nix. A single Rust binary, no runtime dependencies."
 >
     <div class="breadcrumbs reveal"><a href="/">dotstate</a> / docs / <span>installation</span></div>
     <h1 class="reveal">Installation.<br /><span class="quiet">Takes under a minute.</span></h1>
@@ -32,6 +32,14 @@ import DocsLayout from '../layouts/DocsLayout.astro';
     <h2 class="reveal">Cargo</h2>
     <p class="reveal">If you have the Rust toolchain installed:</p>
 <pre class="reveal"><code><span class="p">$</span> cargo install dotstate</code></pre>
+
+    <h2 class="reveal">Nix</h2>
+    <p class="reveal">On Linux or Apple Silicon macOS with flakes enabled:</p>
+<pre class="reveal"><code><span class="c"># Try it without installing:</span>
+<span class="p">$</span> nix run github:serkanyersen/dotstate
+<span class="c"># Or install it:</span>
+<span class="p">$</span> nix profile install github:serkanyersen/dotstate</code></pre>
+    <p class="reveal">The flake also has an overlay and a Home Manager module. See the <a href="https://github.com/serkanyersen/dotstate#using-nix" target="_blank" rel="noopener noreferrer">README</a>.</p>
 
     <h2 class="reveal">From source</h2>
     <p class="reveal">Clone and build with the latest changes:</p>

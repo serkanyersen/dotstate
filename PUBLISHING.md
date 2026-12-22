@@ -195,7 +195,7 @@ When releasing a new version:
 
 3. **Commit and tag**:
    ```bash
-   git add Cargo.toml CHANGELOG.md
+   git add Cargo.toml Cargo.lock CHANGELOG.md
    git commit -m "Bump version to 0.1.1"
    git tag -a v0.1.1 -m "Release v0.1.1"
    git push origin main --tags
