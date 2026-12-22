@@ -1434,11 +1434,7 @@ impl DotfileSelectionScreen {
         };
 
         let is_moving_to_common = if let Some(idx) = self.state.confirm_move {
-            if idx < self.state.dotfiles.len() {
-                !self.state.dotfiles[idx].is_common
-            } else {
-                false
-            }
+            idx < self.state.dotfiles.len() && !self.state.dotfiles[idx].is_common
         } else {
             false
         };
@@ -2349,10 +2345,8 @@ impl Screen for DotfileSelectionScreen {
     fn is_input_focused(&self) -> bool {
         if self.file_browser.is_open() {
             self.file_browser.is_input_focused()
-        } else if self.state.adding_custom_file {
-            self.state.custom_file_focused
         } else {
-            false
+            self.state.adding_custom_file && self.state.custom_file_focused
         }
     }
 
