@@ -17,11 +17,7 @@ pub fn get_home_dir() -> PathBuf {
 /// For more robust detection (including nested repos), use `sync_validation::contains_git_repo`.
 #[must_use]
 pub fn is_git_repo(path: &Path) -> bool {
-    if path.is_dir() {
-        path.join(".git").exists()
-    } else {
-        false
-    }
+    path.is_dir() && path.join(".git").exists()
 }
 
 /// Check if a path is safe to add as a custom file/folder

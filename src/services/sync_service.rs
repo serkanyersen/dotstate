@@ -306,7 +306,7 @@ impl SyncService {
             .map(|p| p.synced_files.clone())
             .unwrap_or_default();
 
-        if current_files.contains(&relative_path.to_string()) {
+        if current_files.iter().any(|f| f == relative_path) {
             debug!("File already in manifest, skipping update");
         } else {
             debug!(
@@ -811,7 +811,7 @@ impl SyncService {
             .find(|p| p.name == *profile_name)
             .ok_or_else(|| anyhow::anyhow!("Profile '{profile_name}' not found"))?;
 
-        if !profile.synced_files.contains(&relative_path.to_string()) {
+        if !profile.synced_files.iter().any(|f| f == relative_path) {
             return Err(anyhow::anyhow!(
                 "File '{relative_path}' is not synced in profile '{profile_name}'"
             ));
