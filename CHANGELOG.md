@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Homebrew**: `brew install dotstate` now installs a working binary on Linux. It used to download the macOS build.
-- **Homebrew**: `brew upgrade dotstate` now finds new versions. Homebrew misread the version from the archive name, so every release looked the same.
+- **Homebrew**: `brew upgrade dotstate` now finds new versions on Intel Macs. Homebrew misread the version from the archive name there, so every release looked the same.
 - **Packages**: Editing a package whose manager is not installed on the current machine no longer switches it to another manager.
 - **Packages**: Imported formulae from third-party taps now use the formula as binary name instead of the full `user/repo/formula` path.
 - **Keymap**: The previous-field hint reads "Shift+Tab" instead of "Shift+Shift+Tab".
