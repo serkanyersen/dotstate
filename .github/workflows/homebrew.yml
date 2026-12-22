@@ -23,27 +23,6 @@ jobs:
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "ver=$VER" >> $GITHUB_OUTPUT
 
-      - name: Download binary artifacts and compute sha256
-        id: sha
-        run: |
-          TAG="${{ steps.v.outputs.tag }}"
-          REPO="${{ github.repository }}"
-
-          # Download both macOS binaries (Intel and Apple Silicon)
-          curl -L "https://github.com/${REPO}/releases/download/${TAG}/dotstate-x86_64-apple-darwin.tar.gz" -o binary-intel.tar.gz
-          curl -L "https://github.com/${REPO}/releases/download/${TAG}/dotstate-aarch64-apple-darwin.tar.gz" -o binary-arm.tar.gz
-
-          # Compute SHA256 for both
-          SHA_INTEL=$(sha256sum binary-intel.tar.gz | awk '{print $1}')
-          SHA_ARM=$(sha256sum binary-arm.tar.gz | awk '{print $1}')
-
-          echo "sha_intel=$SHA_INTEL" >> $GITHUB_OUTPUT
-          echo "sha_arm=$SHA_ARM" >> $GITHUB_OUTPUT
-
-          # URLs for both architectures
-          echo "url_intel=https://github.com/${REPO}/releases/download/${TAG}/dotstate-x86_64-apple-darwin.tar.gz" >> $GITHUB_OUTPUT
-          echo "url_arm=https://github.com/${REPO}/releases/download/${TAG}/dotstate-aarch64-apple-darwin.tar.gz" >> $GITHUB_OUTPUT
-
       - name: Checkout tap repo
         uses: actions/checkout@v4
         with:
@@ -53,58 +32,55 @@ jobs:
 
       - name: Update formula
         env:
-          URL_INTEL: ${{ steps.sha.outputs.url_intel }}
-          URL_ARM: ${{ steps.sha.outputs.url_arm }}
-          SHA_INTEL: ${{ steps.sha.outputs.sha_intel }}
-          SHA_ARM: ${{ steps.sha.outputs.sha_arm }}
+          TAG: ${{ steps.v.outputs.tag }}
+          VERSION: ${{ steps.v.outputs.ver }}
+          REPO: ${{ github.repository }}
         run: |
-          # Use Python to update the formula more reliably
           python3 << 'EOF'
+          import hashlib
           import os
           import re
+          import urllib.request
 
           formula_path = "tap/Formula/dotstate.rb"
-          url_intel = os.environ['URL_INTEL']
-          url_arm = os.environ['URL_ARM']
-          sha_intel = os.environ['SHA_INTEL']
-          sha_arm = os.environ['SHA_ARM']
+          base = f"https://github.com/{os.environ['REPO']}/releases/download/{os.environ['TAG']}"
+          targets = [
+              "x86_64-apple-darwin",
+              "aarch64-apple-darwin",
+              "x86_64-unknown-linux-musl",
+              "aarch64-unknown-linux-musl",
+          ]
 
-          with open(formula_path, 'r') as f:
+          with open(formula_path) as f:
               content = f.read()
 
-          # Update Intel URL - match url line within the if block
-          content = re.sub(
-              r'(if Hardware::CPU\.intel\?\s*\n\s+url ")[^"]+(")',
-              r'\g<1>' + url_intel + r'\g<2>',
-              content,
-              flags=re.MULTILINE
-          )
+          for target in targets:
+              asset = f"dotstate-{target}.tar.gz"
+              url = f"{base}/{asset}"
+              # Raises on HTTP errors, so an error page is never hashed
+              with urllib.request.urlopen(url) as response:
+                  sha = hashlib.sha256(response.read()).hexdigest()
 
-          # Update Intel SHA256 - match sha256 line after Intel URL
-          content = re.sub(
-              r'(if Hardware::CPU\.intel\?\s*\n\s+url "[^"]+"\s*\n\s+sha256 ")[^"]+(")',
-              r'\g<1>' + sha_intel + r'\g<2>',
-              content,
-              flags=re.MULTILINE
-          )
+              # Find the url line by asset name and update it with the sha256 line below it
+              content, count = re.subn(
+                  rf'url "[^"]*/{re.escape(asset)}"(\s+)sha256 "[^"]*"',
+                  lambda m: f'url "{url}"{m.group(1)}sha256 "{sha}"',
+                  content,
+              )
+              if count != 1:
+                  raise SystemExit(f"expected one entry for {asset} in the formula, found {count}")
+              print(f"{asset} {sha}")
 
-          # Update ARM URL - match url line within the else block
-          content = re.sub(
-              r'(else\s*\n\s+url ")[^"]+(")',
-              r'\g<1>' + url_arm + r'\g<2>',
+          content, count = re.subn(
+              r'^  version "[^"]*"$',
+              f'  version "{os.environ["VERSION"]}"',
               content,
-              flags=re.MULTILINE
+              flags=re.MULTILINE,
           )
+          if count != 1:
+              raise SystemExit(f"expected one version line in the formula, found {count}")
 
-          # Update ARM SHA256 - match sha256 line after ARM URL
-          content = re.sub(
-              r'(else\s*\n\s+url "[^"]+"\s*\n\s+sha256 ")[^"]+(")',
-              r'\g<1>' + sha_arm + r'\g<2>',
-              content,
-              flags=re.MULTILINE
-          )
-
-          with open(formula_path, 'w') as f:
+          with open(formula_path, "w") as f:
               f.write(content)
           EOF
 
