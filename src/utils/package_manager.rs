@@ -1,9 +1,21 @@
 use crate::utils::profile_manifest::{Package, PackageManager};
+use anyhow::{Context, Result};
 use std::path::PathBuf;
 use std::process::Command;
 
 /// Package manager implementation utilities
 pub struct PackageManagerImpl;
+
+/// Outcome of asking a package manager whether it has a package installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagerCheckResult {
+    /// Whether the manager reports the package as installed
+    pub found: bool,
+    /// The command that was run, for display
+    pub command: String,
+    /// Captured output of the command, for display
+    pub output: String,
+}
 
 /// Environment variables that Homebrew needs to function correctly.
 /// These must be explicitly passed to child processes because some systems
@@ -92,6 +104,7 @@ impl PackageManagerImpl {
             PackageManager::Snap => "snap",
             PackageManager::Cargo => "cargo",
             PackageManager::Npm => "npm",
+            PackageManager::Bun => "bun",
             PackageManager::Pip => "pip",
             PackageManager::Pip3 => "pip3",
             PackageManager::Gem => "gem",
@@ -150,6 +163,11 @@ impl PackageManagerImpl {
             PackageManager::Npm => {
                 let mut cmd = Command::new("npm");
                 cmd.arg("install").arg("-g").arg(package_name);
+                cmd
+            }
+            PackageManager::Bun => {
+                let mut cmd = Command::new("bun");
+                cmd.arg("add").arg("-g").arg(package_name);
                 cmd
             }
             PackageManager::Pip => {
@@ -241,6 +259,8 @@ impl PackageManagerImpl {
                 // Cargo doesn't have a native list command, use binary check
                 None
             }
+            // Bun can't query a single package; `run_manager_check` searches its list instead
+            PackageManager::Bun => None,
             PackageManager::Npm => {
                 let mut cmd = Command::new("npm");
                 cmd.arg("list").arg("-g").arg(package_name);
@@ -261,6 +281,89 @@ impl PackageManagerImpl {
             }
             PackageManager::Custom => None, // Custom uses user-provided check
         }
+    }
+
+    /// Ask the package manager itself whether a package is installed.
+    ///
+    /// Most managers answer through the exit status of a single-package query. Managers without
+    /// such a query are checked by searching the list of installed packages.
+    /// Returns `None` if the manager has no way to answer.
+    pub fn run_manager_check(
+        manager: &PackageManager,
+        package_name: &str,
+    ) -> Result<Option<ManagerCheckResult>> {
+        if matches!(manager, PackageManager::Bun) {
+            let installed = Self::list_bun_global_packages()?;
+            return Ok(Some(ManagerCheckResult {
+                found: installed.iter().any(|name| name == package_name),
+                command: "bun pm ls -g".to_string(),
+                output: installed.join("\n"),
+            }));
+        }
+
+        let Some(mut cmd) = Self::build_manager_check_command(manager, package_name) else {
+            return Ok(None);
+        };
+        let command = format!("{cmd:?}");
+        let output = cmd.output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Ok(Some(ManagerCheckResult {
+            found: output.status.success(),
+            command,
+            output: format!("STDOUT:\n{stdout}\nSTDERR:\n{stderr}"),
+        }))
+    }
+
+    /// List the names of globally installed Bun packages.
+    pub fn list_bun_global_packages() -> Result<Vec<String>> {
+        let output = Command::new("bun")
+            .args(["pm", "ls", "-g"])
+            .output()
+            .context("Failed to run bun pm ls -g")?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if Self::is_bun_empty_global_error(&stderr) {
+                return Ok(Vec::new());
+            }
+            anyhow::bail!("bun pm ls -g failed: {}", stderr.trim());
+        }
+
+        Ok(Self::parse_bun_global_list(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
+    }
+
+    /// `bun pm ls -g` fails instead of printing an empty list when nothing is installed globally.
+    /// The message depends on whether a global package was ever installed.
+    fn is_bun_empty_global_error(stderr: &str) -> bool {
+        stderr.contains("No package.json was found") || stderr.contains("missing lockfile")
+    }
+
+    /// Parse `bun pm ls -g` tree output (e.g. `├── pkg@1.0`, `└── @scope/pkg@1.0`).
+    #[must_use]
+    pub fn parse_bun_global_list(stdout: &str) -> Vec<String> {
+        stdout
+            .lines()
+            .map(str::trim)
+            // The first line is a summary (`... node_modules (N installed)`), not a package.
+            .filter(|line| !line.contains("node_modules"))
+            .filter_map(|line| {
+                line.trim_start_matches(['├', '└', '│', '─', ' ', '\t'])
+                    .split_whitespace()
+                    .next()
+            })
+            .map(|token| {
+                // Strip the trailing `@version`, but keep a leading scope:
+                // `@scope/pkg@1.0` -> `@scope/pkg`, `pkg@1.0` -> `pkg`.
+                let scope_len = usize::from(token.starts_with('@'));
+                token[scope_len..]
+                    .find('@')
+                    .map_or(token, |idx| &token[..scope_len + idx])
+                    .to_string()
+            })
+            .collect()
     }
 
     /// Get install command builder for a package (handles both managed and custom)
@@ -326,6 +429,9 @@ impl PackageManagerImpl {
         if Self::is_manager_installed(&PackageManager::Npm) {
             available.push(PackageManager::Npm);
         }
+        if Self::is_manager_installed(&PackageManager::Bun) {
+            available.push(PackageManager::Bun);
+        }
         if Self::is_manager_installed(&PackageManager::Pip) {
             available.push(PackageManager::Pip);
         }
@@ -364,10 +470,61 @@ impl PackageManagerImpl {
             PackageManager::Snap => "Install snapd: sudo apt-get install snapd (Debian/Ubuntu)".to_string(),
             PackageManager::Cargo => "Install Rust: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh".to_string(),
             PackageManager::Npm => "Install Node.js: https://nodejs.org/".to_string(),
+            PackageManager::Bun => "Install Bun: curl -fsSL https://bun.sh/install | bash".to_string(),
             PackageManager::Pip => "pip usually comes with Python".to_string(),
             PackageManager::Pip3 => "pip3 usually comes with Python 3".to_string(),
             PackageManager::Gem => "gem comes with Ruby".to_string(),
             PackageManager::Custom => "N/A - custom packages don't require a manager".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bun_list_strips_versions_and_keeps_scopes() {
+        let sample = "/home/username/.bun/install/global node_modules (1105 installed)\n\
+            ├── @antfu/ni@30.6.0\n\
+            ├── ast-grep@0.1.0\n\
+            ├── typescript@7.0.2\n\
+            ├── aliased@npm:@scope/real@1.0.0\n\
+            ├── versionless\n\
+            └── @scope/pkg\n";
+        assert_eq!(
+            PackageManagerImpl::parse_bun_global_list(sample),
+            [
+                "@antfu/ni",
+                "ast-grep",
+                "typescript",
+                "aliased",
+                "versionless",
+                "@scope/pkg"
+            ]
+        );
+    }
+
+    #[test]
+    fn bun_list_handles_empty_output() {
+        assert!(PackageManagerImpl::parse_bun_global_list("").is_empty());
+        assert!(PackageManagerImpl::parse_bun_global_list("\n  \n└──   \n").is_empty());
+        let header_only = "/home/username/.bun/install/global node_modules (0 installed)\n";
+        assert!(PackageManagerImpl::parse_bun_global_list(header_only).is_empty());
+    }
+
+    #[test]
+    fn bun_empty_global_errors_are_recognized() {
+        // Nothing was ever installed globally
+        assert!(PackageManagerImpl::is_bun_empty_global_error(
+            "error: No package.json was found for directory \"/home/username/.bun/install/global\""
+        ));
+        // Every global package was removed
+        assert!(PackageManagerImpl::is_bun_empty_global_error(
+            "error: missing lockfile, nothing to list"
+        ));
+        assert!(!PackageManagerImpl::is_bun_empty_global_error(
+            "error: Failed to parse lockfile"
+        ));
     }
 }

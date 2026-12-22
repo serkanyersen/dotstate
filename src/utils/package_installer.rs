@@ -247,23 +247,14 @@ impl PackageInstaller {
                     "Trying auto-generated manager check for package {} (manager: {:?})",
                     package.name, package.manager
                 );
-                if let Some(mut manager_cmd) =
-                    PackageManagerImpl::build_manager_check_command(&package.manager, package_name)
+                if let Some(result) =
+                    PackageManagerImpl::run_manager_check(&package.manager, package_name)?
                 {
-                    // Capture command string representation for cache
-                    let cmd_str = format!("{manager_cmd:?}");
-
-                    let output = manager_cmd.output()?;
-                    let found = output.status.success();
-                    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-                    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-                    let combined_output = format!("STDOUT:\n{stdout}\nSTDERR:\n{stderr}");
-
                     debug!(
                         "Auto-generated manager check for {}: {}",
-                        package.name, found
+                        package.name, result.found
                     );
-                    return Ok((found, Some(cmd_str), Some(combined_output)));
+                    return Ok((result.found, Some(result.command), Some(result.output)));
                 }
             } else {
                 check_attempts.push(format!(

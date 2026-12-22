@@ -35,6 +35,7 @@ pub enum DiscoverySource {
     Snap,
     Cargo,
     Npm,
+    Bun,
     Pip,
     Pip3,
     Gem,
@@ -53,6 +54,7 @@ impl DiscoverySource {
             DiscoverySource::Snap => "Snap",
             DiscoverySource::Cargo => "Cargo",
             DiscoverySource::Npm => "NPM",
+            DiscoverySource::Bun => "Bun",
             DiscoverySource::Pip => "pip",
             DiscoverySource::Pip3 => "pip3",
             DiscoverySource::Gem => "Gem",
@@ -72,6 +74,7 @@ impl DiscoverySource {
             DiscoverySource::Snap => PackageManager::Snap,
             DiscoverySource::Cargo => PackageManager::Cargo,
             DiscoverySource::Npm => PackageManager::Npm,
+            DiscoverySource::Bun => PackageManager::Bun,
             DiscoverySource::Pip => PackageManager::Pip,
             DiscoverySource::Pip3 => PackageManager::Pip3,
             DiscoverySource::Gem => PackageManager::Gem,
@@ -94,6 +97,7 @@ impl DiscoverySource {
             PackageManager::Snap => Some(DiscoverySource::Snap),
             PackageManager::Cargo => Some(DiscoverySource::Cargo),
             PackageManager::Npm => Some(DiscoverySource::Npm),
+            PackageManager::Bun => Some(DiscoverySource::Bun),
             PackageManager::Pip => Some(DiscoverySource::Pip),
             PackageManager::Pip3 => Some(DiscoverySource::Pip3),
             PackageManager::Gem => Some(DiscoverySource::Gem),
@@ -114,6 +118,7 @@ impl DiscoverySource {
             | DiscoverySource::Snap
             | DiscoverySource::Cargo
             | DiscoverySource::Npm
+            | DiscoverySource::Bun
             | DiscoverySource::Pip
             | DiscoverySource::Pip3
             | DiscoverySource::Gem => true,
@@ -655,16 +660,27 @@ impl PackageDiscoverer for CargoDiscoverer {
     }
 }
 
+/// Probe whether a binary responds successfully to a version flag.
+/// Shared by discoverers whose availability check is just `<bin> <version-arg>`.
+fn binary_available(binary: &str, version_arg: &str) -> bool {
+    Command::new(binary)
+        .arg(version_arg)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Default binary-name mapping: the binary name matches the package name.
+fn identity_binary(package_name: &str) -> Option<String> {
+    Some(package_name.to_string())
+}
+
 /// NPM package discoverer.
 pub struct NpmDiscoverer;
 
 impl PackageDiscoverer for NpmDiscoverer {
     fn is_available(&self) -> bool {
-        Command::new("npm")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        binary_available("npm", "--version")
     }
 
     fn source(&self) -> DiscoverySource {
@@ -722,7 +738,42 @@ impl PackageDiscoverer for NpmDiscoverer {
     }
 
     fn detect_binary_name(&self, package_name: &str) -> Option<String> {
-        Some(package_name.to_string())
+        identity_binary(package_name)
+    }
+}
+
+/// Bun package discoverer.
+pub struct BunDiscoverer;
+
+impl PackageDiscoverer for BunDiscoverer {
+    fn is_available(&self) -> bool {
+        binary_available("bun", "--version")
+    }
+
+    fn source(&self) -> DiscoverySource {
+        DiscoverySource::Bun
+    }
+
+    fn discover_packages(&self) -> Result<Vec<DiscoveredPackage>> {
+        info!("Discovering Bun packages...");
+
+        // The binary name is assumed to match the package name; the check falls back to Bun's list
+        let packages: Vec<_> = PackageManagerImpl::list_bun_global_packages()?
+            .into_iter()
+            .map(|name| DiscoveredPackage {
+                binary_name: identity_binary(&name),
+                package_name: name,
+                description: None,
+                manager: DiscoverySource::Bun,
+            })
+            .collect();
+
+        info!("Discovered {} Bun packages", packages.len());
+        Ok(packages)
+    }
+
+    fn detect_binary_name(&self, package_name: &str) -> Option<String> {
+        identity_binary(package_name)
     }
 }
 
@@ -908,6 +959,7 @@ impl PackageDiscoveryService {
             Box::new(SnapDiscoverer),
             Box::new(CargoDiscoverer),
             Box::new(NpmDiscoverer),
+            Box::new(BunDiscoverer),
             Box::new(PipDiscoverer),
             Box::new(Pip3Discoverer),
             Box::new(GemDiscoverer),

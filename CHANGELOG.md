@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Packages**: Added `bun` as a package manager, including import of globally installed packages (#62, #68). Thanks @ajitzero!
 - **Sync with Remote**: Show an animated loading spinner dialog while syncing, so large payloads and slow connections give visible feedback instead of a frozen screen. Sync now runs on a background thread with the result polled via `tick()`, and both screens share one spinner frame table.
 - **Nix**: Added a flake with a package, overlay, dev shell and Home Manager module for Linux and Apple Silicon macOS (#55, #57). Thanks @kaivalagi!
 
