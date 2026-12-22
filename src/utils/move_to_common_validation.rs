@@ -95,7 +95,7 @@ pub fn validate_move_to_common(
         }
 
         // Check if this profile has the same file path
-        if profile.synced_files.contains(&relative_path.to_string()) {
+        if profile.synced_files.iter().any(|f| f == relative_path) {
             let other_file_path = repo_path.join(&profile.name).join(relative_path);
 
             // Check for path hierarchy conflicts first (most critical)
