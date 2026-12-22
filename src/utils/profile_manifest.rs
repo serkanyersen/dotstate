@@ -438,9 +438,7 @@ impl ProfileManifest {
     /// Check if a file is in the common section
     #[must_use]
     pub fn is_common_file(&self, relative_path: &str) -> bool {
-        self.common
-            .synced_files
-            .contains(&relative_path.to_string())
+        self.common.synced_files.iter().any(|f| f == relative_path)
     }
 
     // ==================== Migration Methods ====================
@@ -684,7 +682,7 @@ impl ProfileManifest {
 
         // Add to profile
         if let Some(profile) = self.profiles.iter_mut().find(|p| p.name == profile_name) {
-            if !profile.synced_files.contains(&relative_path.to_string()) {
+            if !profile.synced_files.iter().any(|f| f == relative_path) {
                 profile.synced_files.push(relative_path.to_string());
                 profile.synced_files.sort();
             }

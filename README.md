@@ -118,6 +118,20 @@ Or use the direct install:
 brew install serkanyersen/dotstate/dotstate
 ```
 
+### Using Nix
+
+With flakes enabled, on Linux or an Apple Silicon Mac:
+
+```bash
+# Try it without installing
+nix run github:serkanyersen/dotstate
+
+# Install it to your profile
+nix profile install github:serkanyersen/dotstate
+```
+
+The flake also provides an overlay and a Home Manager module. See [Publishing to Nix](PUBLISHING.md#publishing-to-nix) for examples.
+
 ## Quick Start
 
 1. **Launch DotState**:
