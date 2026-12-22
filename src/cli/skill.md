@@ -37,7 +37,7 @@ Do not run bare `dotstate` with no arguments. That launches the interactive TUI,
 
 **Activation.** When a profile is active, its symlinks exist in the home directory. `dotstate deactivate` replaces every managed symlink with a real copy of the file, so the user's configs keep working without DotState. `dotstate activate` recreates the symlinks.
 
-**Packages.** Each profile can list packages it needs (for example `ripgrep` from `brew`). DotState checks whether each package's binary exists and can install the missing ones. Supported managers: `brew`, `apt`, `yum`, `dnf`, `pacman`, `snap`, `cargo`, `npm`, `bun`, `pip`, `pip3`, `gem`, and `custom` (a user-supplied install command).
+**Packages.** Each profile can list packages it needs (for example `ripgrep` from `brew`). DotState checks whether each package's binary exists and can install the missing ones. Supported managers: `brew`, `brew-tap`, `brew-cask`, `apt`, `yum`, `dnf`, `pacman`, `snap`, `cargo`, `npm`, `bun`, `pip`, `pip3`, `gem`, and `custom` (a user-supplied install command).
 
 **Repository modes.** In GitHub mode, DotState manages a `dotstate-storage` repository and authenticates with a token from `DOTSTATE_GITHUB_TOKEN` or the config file. In Local mode, the user brings any git repository, and DotState uses their existing git credentials (SSH keys work).
 
@@ -121,7 +121,7 @@ dotstate packages install           # install everything missing for the active 
 dotstate packages install --verbose # show the package manager's output
 ```
 
-Every packages command takes `--profile <name>` to target a profile other than the active one. `packages add` prompts on stdin for every value you leave out, including optional ones such as `--package-name`, `--description`, and (for `custom`) `--existence-check`. Pass them all, using an empty string where there is nothing to say. `packages install` never prompts for a sudo password. If a manager needs sudo and passwordless sudo is not available, the install is reported as blocked. Tell the user to run it themselves.
+Every packages command takes `--profile <name>` to target a profile other than the active one. `brew-tap` (a `user/repo` name) and `brew-cask` packages have no binary, so leave out `--binary`; `--package-name` defaults to `--name`, and `packages install` adds taps first. `packages add` prompts on stdin for every value you leave out, including optional ones such as `--package-name`, `--description`, and (for `custom`) `--existence-check`. Pass them all, using an empty string where there is nothing to say. `packages install` never prompts for a sudo password. If a manager needs sudo and passwordless sudo is not available, the install is reported as blocked. Tell the user to run it themselves.
 
 ### Maintenance
 

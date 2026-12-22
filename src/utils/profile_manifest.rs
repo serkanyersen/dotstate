@@ -38,19 +38,132 @@ impl ResolvedFile {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum PackageManager {
-    Brew,   // Homebrew (macOS/Linux)
-    Apt,    // Advanced Package Tool (Debian/Ubuntu)
-    Yum,    // Yellowdog Updater Modified (RHEL/CentOS)
-    Dnf,    // Dandified Yum (Fedora)
+    Brew, // Homebrew formulae (macOS/Linux)
+    #[serde(rename = "brew-tap")]
+    BrewTap, // Homebrew taps (third-party repositories)
+    #[serde(rename = "brew-cask")]
+    BrewCask, // Homebrew casks (apps and fonts)
+    Apt,  // Advanced Package Tool (Debian/Ubuntu)
+    Yum,  // Yellowdog Updater Modified (RHEL/CentOS)
+    Dnf,  // Dandified Yum (Fedora)
     Pacman, // Arch Linux
-    Snap,   // Snap packages
-    Cargo,  // Rust packages
-    Npm,    // Node.js packages
-    Bun,    // Bun packages (bun add -g)
-    Pip,    // Python packages (pip)
-    Pip3,   // Python packages (pip3)
-    Gem,    // Ruby gems
+    Snap, // Snap packages
+    Cargo, // Rust packages
+    Npm,  // Node.js packages
+    Bun,  // Bun packages (bun add -g)
+    Pip,  // Python packages (pip)
+    Pip3, // Python packages (pip3)
+    Gem,  // Ruby gems
     Custom, // Custom install command
+}
+
+impl PackageManager {
+    /// Every supported manager, in the order they are offered to the user.
+    pub const ALL: [Self; 15] = [
+        Self::Brew,
+        Self::BrewTap,
+        Self::BrewCask,
+        Self::Apt,
+        Self::Yum,
+        Self::Dnf,
+        Self::Pacman,
+        Self::Snap,
+        Self::Cargo,
+        Self::Npm,
+        Self::Bun,
+        Self::Pip,
+        Self::Pip3,
+        Self::Gem,
+        Self::Custom,
+    ];
+
+    /// Identifier used on the command line and in the manifest.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Brew => "brew",
+            Self::BrewTap => "brew-tap",
+            Self::BrewCask => "brew-cask",
+            Self::Apt => "apt",
+            Self::Yum => "yum",
+            Self::Dnf => "dnf",
+            Self::Pacman => "pacman",
+            Self::Snap => "snap",
+            Self::Cargo => "cargo",
+            Self::Npm => "npm",
+            Self::Bun => "bun",
+            Self::Pip => "pip",
+            Self::Pip3 => "pip3",
+            Self::Gem => "gem",
+            Self::Custom => "custom",
+        }
+    }
+
+    /// Label shown in the TUI.
+    #[must_use]
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Brew => "Brew",
+            Self::BrewTap => "Brew Tap",
+            Self::BrewCask => "Brew Cask",
+            Self::Apt => "Apt",
+            Self::Yum => "Yum",
+            Self::Dnf => "Dnf",
+            Self::Pacman => "Pacman",
+            Self::Snap => "Snap",
+            Self::Cargo => "Cargo",
+            Self::Npm => "Npm",
+            Self::Bun => "Bun",
+            Self::Pip => "Pip",
+            Self::Pip3 => "Pip3",
+            Self::Gem => "Gem",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// Whether packages are detected by a binary in PATH.
+    /// Taps are repositories and casks are mostly GUI apps and fonts, so neither has one.
+    #[must_use]
+    pub fn uses_binary(&self) -> bool {
+        !matches!(self, Self::BrewTap | Self::BrewCask)
+    }
+
+    /// Position in the install order. Taps go first because formulae and casks may come from them.
+    #[must_use]
+    pub fn install_order(&self) -> u8 {
+        u8::from(!matches!(self, Self::BrewTap))
+    }
+
+    /// Key that identifies a package, used to spot duplicates.
+    /// Two packages that provide the same binary are duplicates even across managers.
+    #[must_use]
+    pub fn identity_key(&self, package_name: &str, binary_name: &str) -> String {
+        match self {
+            Self::BrewTap => format!("tap:{}", normalize_tap_name(package_name)),
+            Self::BrewCask => format!("cask:{}", cask_token(package_name).to_lowercase()),
+            _ => format!("bin:{}", binary_name.trim().to_lowercase()),
+        }
+    }
+}
+
+/// Normalize a tap name the way Homebrew does: `User/homebrew-repo` is listed as `user/repo`.
+#[must_use]
+pub fn normalize_tap_name(name: &str) -> String {
+    let name = name.trim().to_lowercase();
+    match name.split_once('/') {
+        Some((user, repo)) => {
+            format!("{user}/{}", repo.strip_prefix("homebrew-").unwrap_or(repo))
+        }
+        None => name,
+    }
+}
+
+/// Installed casks are listed by token, without the tap they came from:
+/// `user/repo/app` is listed as `app`.
+#[must_use]
+pub fn cask_token(name: &str) -> &str {
+    let name = name.trim();
+    name.rsplit('/').next().unwrap_or(name)
 }
 
 /// Package definition
@@ -69,6 +182,8 @@ pub struct Package {
     pub package_name: Option<String>,
     /// Binary name to check for existence (cached, can be derived but stored for performance)
     /// For packages with multiple binaries, this is the primary one
+    /// Empty for managers without binaries (see `PackageManager::uses_binary`)
+    #[serde(default)]
     pub binary_name: String,
     /// Install command (only for custom packages, derived for managed packages)
     #[serde(default)]
@@ -82,6 +197,17 @@ pub struct Package {
     /// e.g., "brew list eza" or "dpkg -s git"
     #[serde(default)]
     pub manager_check: Option<String>,
+}
+
+impl Package {
+    /// Key that identifies this package, used to spot duplicates.
+    #[must_use]
+    pub fn identity_key(&self) -> String {
+        self.manager.identity_key(
+            self.package_name.as_deref().unwrap_or_default(),
+            &self.binary_name,
+        )
+    }
 }
 
 /// Common section for files shared across all profiles
@@ -1277,5 +1403,48 @@ synced_files = [".zshrc"]
         assert_eq!(find(".gitconfig").source_profile, "common"); // common
         assert_eq!(find(".vimrc").source_profile, "parent"); // from parent
         assert_eq!(find(".zshrc").source_profile, "parent"); // parent overrode grandparent
+    }
+
+    #[test]
+    fn package_manager_identifiers_match_the_manifest() {
+        #[derive(Serialize, Deserialize)]
+        struct Wrapper {
+            manager: PackageManager,
+        }
+        for manager in PackageManager::ALL {
+            let text = toml::to_string(&Wrapper {
+                manager: manager.clone(),
+            })
+            .unwrap();
+            assert_eq!(text.trim(), format!("manager = \"{}\"", manager.as_str()));
+            assert_eq!(toml::from_str::<Wrapper>(&text).unwrap().manager, manager);
+        }
+    }
+
+    #[test]
+    fn identity_key_matches_the_same_package_only() {
+        let tap = PackageManager::BrewTap;
+        let cask = PackageManager::BrewCask;
+        // Homebrew treats these as the same tap and the same cask
+        assert_eq!(
+            tap.identity_key("User/homebrew-repo", ""),
+            tap.identity_key("user/repo", "")
+        );
+        assert_eq!(
+            cask.identity_key("user/repo/app", ""),
+            cask.identity_key("app", "")
+        );
+        // Entries without a binary must not all collide with each other
+        assert_ne!(cask.identity_key("a", ""), cask.identity_key("b", ""));
+        // The docker formula and the docker cask are different things
+        assert_ne!(
+            cask.identity_key("docker", ""),
+            PackageManager::Brew.identity_key("docker", "docker")
+        );
+        // The same binary from two managers is a duplicate
+        assert_eq!(
+            PackageManager::Brew.identity_key("ripgrep", "rg"),
+            PackageManager::Cargo.identity_key("ripgrep", "RG")
+        );
     }
 }

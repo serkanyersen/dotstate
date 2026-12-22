@@ -206,7 +206,8 @@ pub fn format_key_display(key: &str) -> String {
         })
         .collect();
 
-    formatted.join("+")
+    // "backtab" already means Shift+Tab, so "shift+backtab" must not repeat the modifier
+    formatted.join("+").replace("Shift+Shift+", "Shift+")
 }
 
 #[cfg(test)]
@@ -278,6 +279,8 @@ mod tests {
         assert_eq!(format_key_display("ctrl+n"), "Ctrl+N");
         assert_eq!(format_key_display("up"), "↑");
         assert_eq!(format_key_display("ctrl+shift+j"), "Ctrl+Shift+J");
+        assert_eq!(format_key_display("backtab"), "Shift+Tab");
+        assert_eq!(format_key_display("shift+backtab"), "Shift+Tab");
         assert_eq!(format_key_display("enter"), "Enter");
     }
 

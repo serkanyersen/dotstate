@@ -5,7 +5,7 @@ import DocsLayout from '../layouts/DocsLayout.astro';
 <DocsLayout
     page="packages"
     title="dotstate — package management"
-    description="Track CLI tools per profile. Works with Homebrew, Cargo, npm, pip, and custom scripts."
+    description="Track CLI tools per profile. Works with Homebrew, Cargo, npm, Bun, pip, and custom scripts."
 >
     <div class="breadcrumbs reveal"><a href="/">dotstate</a> / docs / features / <span>packages</span></div>
     <h1 class="reveal">Packages, <span class="quiet">not just</span><br /><span class="moss">dotfiles</span>.</h1>
@@ -24,7 +24,7 @@ import DocsLayout from '../layouts/DocsLayout.astro';
 
     <h2 class="reveal">Supported <span class="moss">managers</span></h2>
     <div class="card-grid reveal">
-        <div class="card"><div class="ico">◐</div><h3>Homebrew</h3><p>macOS and Linux. <code>brew</code> must be on the <code>$PATH</code>.</p></div>
+        <div class="card"><div class="ico">◐</div><h3>Homebrew</h3><p>Formulae, taps (<code>brew-tap</code>) and casks (<code>brew-cask</code>). <code>brew</code> must be on the <code>$PATH</code>.</p></div>
         <div class="card"><div class="ico">◒</div><h3>Cargo</h3><p>Rust packages from crates.io. <code>cargo install &lt;pkg&gt;</code>.</p></div>
         <div class="card"><div class="ico">◓</div><h3>npm · bun</h3><p>Global Node.js packages. <code>npm install -g &lt;pkg&gt;</code> or <code>bun add -g &lt;pkg&gt;</code>.</p></div>
         <div class="card"><div class="ico">◑</div><h3>pip</h3><p>Python packages. <code>pip install --user &lt;pkg&gt;</code>.</p></div>
@@ -40,7 +40,12 @@ import DocsLayout from '../layouts/DocsLayout.astro';
 <span class="c"># Or inline:</span>
 <span class="p">$</span> dotstate packages add -n ripgrep -m brew -b rg
 <span class="p">$</span> dotstate packages add -n eza -m cargo
-<span class="p">$</span> dotstate packages add -n prettier -m npm</code></pre>
+<span class="p">$</span> dotstate packages add -n prettier -m npm
+
+<span class="c"># Homebrew taps and casks need no binary name:</span>
+<span class="p">$</span> dotstate packages add -n user/repo -m brew-tap
+<span class="p">$</span> dotstate packages add -n ghostty -m brew-cask</code></pre>
+    <p class="reveal">Taps are always installed first, so formulae and casks that come from them resolve on a fresh machine.</p>
 
     <h2 class="reveal">Checking what's <span class="moss">missing</span></h2>
     <p class="reveal">On a fresh machine, check everything the current profile expects:</p>

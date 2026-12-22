@@ -28,6 +28,8 @@ pub struct DiscoveredPackage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiscoverySource {
     Homebrew,
+    BrewTap,
+    BrewCask,
     Pacman,
     Apt,
     Dnf,
@@ -47,6 +49,8 @@ impl DiscoverySource {
     pub fn display_name(&self) -> &'static str {
         match self {
             DiscoverySource::Homebrew => "Homebrew",
+            DiscoverySource::BrewTap => "Brew Taps",
+            DiscoverySource::BrewCask => "Brew Casks",
             DiscoverySource::Pacman => "Pacman",
             DiscoverySource::Apt => "APT",
             DiscoverySource::Dnf => "DNF",
@@ -67,6 +71,8 @@ impl DiscoverySource {
         use crate::utils::profile_manifest::PackageManager;
         match self {
             DiscoverySource::Homebrew => PackageManager::Brew,
+            DiscoverySource::BrewTap => PackageManager::BrewTap,
+            DiscoverySource::BrewCask => PackageManager::BrewCask,
             DiscoverySource::Pacman => PackageManager::Pacman,
             DiscoverySource::Apt => PackageManager::Apt,
             DiscoverySource::Dnf => PackageManager::Dnf,
@@ -90,6 +96,8 @@ impl DiscoverySource {
         use crate::utils::profile_manifest::PackageManager;
         match manager {
             PackageManager::Brew => Some(DiscoverySource::Homebrew),
+            PackageManager::BrewTap => Some(DiscoverySource::BrewTap),
+            PackageManager::BrewCask => Some(DiscoverySource::BrewCask),
             PackageManager::Pacman => Some(DiscoverySource::Pacman),
             PackageManager::Apt => Some(DiscoverySource::Apt),
             PackageManager::Dnf => Some(DiscoverySource::Dnf),
@@ -111,6 +119,8 @@ impl DiscoverySource {
     pub fn supports_discovery(&self) -> bool {
         match self {
             DiscoverySource::Homebrew
+            | DiscoverySource::BrewTap
+            | DiscoverySource::BrewCask
             | DiscoverySource::Pacman
             | DiscoverySource::Apt
             | DiscoverySource::Dnf
@@ -249,9 +259,11 @@ impl HomebrewDiscoverer {
 
             // Use package name as binary name by default (fast)
             // Skip the slow detect_binary_name call - user can edit if needed
+            // Formulae from third-party taps are listed as `user/repo/formula`
+            let binary_name = package_name.rsplit('/').next().unwrap_or(package_name);
             packages.push(DiscoveredPackage {
                 package_name: package_name.to_string(),
-                binary_name: Some(package_name.to_string()),
+                binary_name: Some(binary_name.to_string()),
                 description: None,
                 manager: DiscoverySource::Homebrew,
             });
@@ -259,6 +271,70 @@ impl HomebrewDiscoverer {
 
         info!("Discovered {} Homebrew packages", packages.len());
         Ok(packages)
+    }
+}
+
+/// Turn names listed by brew into packages that have no binary.
+fn packages_without_binary(names: Vec<String>, manager: DiscoverySource) -> Vec<DiscoveredPackage> {
+    names
+        .into_iter()
+        .map(|package_name| DiscoveredPackage {
+            package_name,
+            binary_name: None,
+            description: None,
+            manager,
+        })
+        .collect()
+}
+
+/// Homebrew tap discoverer.
+pub struct BrewTapDiscoverer;
+
+impl PackageDiscoverer for BrewTapDiscoverer {
+    fn is_available(&self) -> bool {
+        HomebrewDiscoverer.is_available()
+    }
+
+    fn source(&self) -> DiscoverySource {
+        DiscoverySource::BrewTap
+    }
+
+    fn discover_packages(&self) -> Result<Vec<DiscoveredPackage>> {
+        info!("Discovering Homebrew taps...");
+        let mut taps = PackageManagerImpl::list_brew(&["tap"])?;
+        // Homebrew provides its own taps everywhere, so there is nothing to track
+        taps.retain(|tap| tap != "homebrew/core" && tap != "homebrew/cask");
+        info!("Discovered {} Homebrew taps", taps.len());
+        Ok(packages_without_binary(taps, DiscoverySource::BrewTap))
+    }
+
+    fn detect_binary_name(&self, _package_name: &str) -> Option<String> {
+        None
+    }
+}
+
+/// Homebrew cask discoverer.
+pub struct BrewCaskDiscoverer;
+
+impl PackageDiscoverer for BrewCaskDiscoverer {
+    fn is_available(&self) -> bool {
+        HomebrewDiscoverer.is_available()
+    }
+
+    fn source(&self) -> DiscoverySource {
+        DiscoverySource::BrewCask
+    }
+
+    fn discover_packages(&self) -> Result<Vec<DiscoveredPackage>> {
+        info!("Discovering Homebrew casks...");
+        // Full names keep the tap prefix, so casks from third-party taps can be reinstalled
+        let casks = PackageManagerImpl::list_brew(&["list", "--cask", "--full-name", "-1"])?;
+        info!("Discovered {} Homebrew casks", casks.len());
+        Ok(packages_without_binary(casks, DiscoverySource::BrewCask))
+    }
+
+    fn detect_binary_name(&self, _package_name: &str) -> Option<String> {
+        None
     }
 }
 
@@ -952,6 +1028,8 @@ impl PackageDiscoveryService {
     pub fn new() -> Self {
         let discoverers: Vec<Box<dyn PackageDiscoverer>> = vec![
             Box::new(HomebrewDiscoverer),
+            Box::new(BrewTapDiscoverer),
+            Box::new(BrewCaskDiscoverer),
             Box::new(PacmanDiscoverer),
             Box::new(AptDiscoverer),
             Box::new(YumDiscoverer),
@@ -1088,6 +1166,16 @@ mod tests {
         assert_eq!(DiscoverySource::Homebrew.display_name(), "Homebrew");
         assert_eq!(DiscoverySource::Pacman.display_name(), "Pacman");
         assert_eq!(DiscoverySource::Apt.display_name(), "APT");
+    }
+
+    #[test]
+    fn test_leaves_from_taps_use_the_formula_as_binary() {
+        let packages = HomebrewDiscoverer
+            .parse_leaves_output(b"eza\ncharmbracelet/tap/crush\n")
+            .unwrap();
+        assert_eq!(packages[0].binary_name.as_deref(), Some("eza"));
+        assert_eq!(packages[1].package_name, "charmbracelet/tap/crush");
+        assert_eq!(packages[1].binary_name.as_deref(), Some("crush"));
     }
 
     #[test]

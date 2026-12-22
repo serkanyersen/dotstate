@@ -10,11 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Packages**: Added `bun` as a package manager, including import of globally installed packages (#62, #68). Thanks @ajitzero!
+- **Packages**: Homebrew taps and casks are now package managers of their own, `brew-tap` and `brew-cask` (#79). They are checked through Homebrew, so they need no binary name. `packages install` adds taps before anything else, and existing taps and casks can be imported in the TUI.
 - **Sync with Remote**: Show an animated loading spinner dialog while syncing, so large payloads and slow connections give visible feedback instead of a frozen screen. Sync now runs on a background thread with the result polled via `tick()`, and both screens share one spinner frame table.
 - **Nix**: Added a flake with a package, overlay, dev shell and Home Manager module for Linux and Apple Silicon macOS (#55, #57). Thanks @kaivalagi!
 
+### Changed
+
+- **Packages**: Update DotState on every machine that shares a repository before adding `bun`, `brew-tap` or `brew-cask` packages. Version 0.4.1 and older cannot read a manifest that uses them.
+- **Packages**: Homebrew is now offered on Linux when `brew` is installed.
+
 ### Fixed
 
+- **Packages**: Editing a package whose manager is not installed on the current machine no longer switches it to another manager.
+- **Packages**: Imported formulae from third-party taps now use the formula as binary name instead of the full `user/repo/formula` path.
+- **Keymap**: The previous-field hint reads "Shift+Tab" instead of "Shift+Shift+Tab".
 - **Sync with Remote**: Removed the write-only `sync_progress` state (replaced by the spinner).
 
 ---
