@@ -1,4 +1,4 @@
-use crate::utils::profile_manifest::{Package, PackageManager};
+use crate::utils::profile_manifest::{cask_token, normalize_tap_name, Package, PackageManager};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 use std::process::Command;
@@ -46,6 +46,11 @@ impl PackageManagerImpl {
     #[must_use]
     pub fn check_binary_in_path(binary_name: &str) -> bool {
         use std::env;
+
+        // An empty name would match the PATH directories themselves
+        if binary_name.is_empty() {
+            return false;
+        }
 
         // Get PATH environment variable
         let path_var = env::var("PATH").unwrap_or_default();
@@ -96,7 +101,7 @@ impl PackageManagerImpl {
     #[must_use]
     pub fn is_manager_installed(manager: &PackageManager) -> bool {
         let binary_name = match manager {
-            PackageManager::Brew => "brew",
+            PackageManager::Brew | PackageManager::BrewTap | PackageManager::BrewCask => "brew",
             PackageManager::Apt => "apt-get",
             PackageManager::Yum => "yum",
             PackageManager::Dnf => "dnf",
@@ -122,6 +127,22 @@ impl PackageManagerImpl {
             PackageManager::Brew => {
                 let mut cmd = Self::brew_command();
                 cmd.arg("install").arg(package_name);
+                cmd
+            }
+            PackageManager::BrewTap => {
+                let mut cmd = Self::brew_command();
+                cmd.arg("tap").arg(package_name);
+                cmd
+            }
+            PackageManager::BrewCask => {
+                let mut cmd = Self::brew_command();
+                cmd.arg("install").arg("--cask").arg(package_name);
+                // Some casks run sudo, which would prompt on the terminal behind our back.
+                // With an askpass program set, Homebrew uses that instead, and this one always
+                // declines, so the install fails with an error rather than hanging.
+                if std::env::var_os("SUDO_ASKPASS").is_none() {
+                    cmd.env("SUDO_ASKPASS", "/usr/bin/false");
+                }
                 cmd
             }
             PackageManager::Apt => {
@@ -235,6 +256,13 @@ impl PackageManagerImpl {
                 cmd.arg("list").arg(package_name);
                 Some(cmd)
             }
+            PackageManager::BrewCask => {
+                let mut cmd = Self::brew_command();
+                cmd.arg("list").arg("--cask").arg(cask_token(package_name));
+                Some(cmd)
+            }
+            // Taps can't be queried one by one; `run_manager_check` searches the list instead
+            PackageManager::BrewTap => None,
             PackageManager::Apt => {
                 let mut cmd = Command::new("dpkg");
                 cmd.arg("-s").arg(package_name);
@@ -300,6 +328,15 @@ impl PackageManagerImpl {
                 output: installed.join("\n"),
             }));
         }
+        if matches!(manager, PackageManager::BrewTap) {
+            let wanted = normalize_tap_name(package_name);
+            let taps = Self::list_brew(&["tap"])?;
+            return Ok(Some(ManagerCheckResult {
+                found: taps.iter().any(|tap| normalize_tap_name(tap) == wanted),
+                command: "brew tap".to_string(),
+                output: taps.join("\n"),
+            }));
+        }
 
         let Some(mut cmd) = Self::build_manager_check_command(manager, package_name) else {
             return Ok(None);
@@ -313,6 +350,27 @@ impl PackageManagerImpl {
             command,
             output: format!("STDOUT:\n{stdout}\nSTDERR:\n{stderr}"),
         }))
+    }
+
+    /// Run a brew command that prints one name per line and return the names.
+    pub fn list_brew(args: &[&str]) -> Result<Vec<String>> {
+        let display = format!("brew {}", args.join(" "));
+        let output = Self::brew_command()
+            .args(args)
+            .output()
+            .with_context(|| format!("Failed to run {display}"))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!("{display} failed: {}", stderr.trim());
+        }
+
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect())
     }
 
     /// List the names of globally installed Bun packages.
@@ -392,34 +450,28 @@ impl PackageManagerImpl {
     pub fn get_available_managers() -> Vec<PackageManager> {
         let mut available = Vec::new();
 
-        // Detect OS
-        let os = std::env::consts::OS;
+        // Linux distribution package managers
+        if cfg!(target_os = "linux") {
+            available.extend(
+                [
+                    PackageManager::Apt,
+                    PackageManager::Yum,
+                    PackageManager::Dnf,
+                    PackageManager::Pacman,
+                    PackageManager::Snap,
+                ]
+                .into_iter()
+                .filter(Self::is_manager_installed),
+            );
+        }
 
-        // Always available (OS-specific)
-        match os {
-            "macos" if Self::is_manager_installed(&PackageManager::Brew) => {
-                // macOS: brew is common, others are possible
-                available.push(PackageManager::Brew);
-            }
-            "linux" => {
-                // Linux: detect which package manager is available
-                if Self::is_manager_installed(&PackageManager::Apt) {
-                    available.push(PackageManager::Apt);
-                }
-                if Self::is_manager_installed(&PackageManager::Yum) {
-                    available.push(PackageManager::Yum);
-                }
-                if Self::is_manager_installed(&PackageManager::Dnf) {
-                    available.push(PackageManager::Dnf);
-                }
-                if Self::is_manager_installed(&PackageManager::Pacman) {
-                    available.push(PackageManager::Pacman);
-                }
-                if Self::is_manager_installed(&PackageManager::Snap) {
-                    available.push(PackageManager::Snap);
-                }
-            }
-            _ => {}
+        // Homebrew (macOS and Linux)
+        if Self::is_manager_installed(&PackageManager::Brew) {
+            available.extend([
+                PackageManager::Brew,
+                PackageManager::BrewTap,
+                PackageManager::BrewCask,
+            ]);
         }
 
         // Language package managers (cross-platform, check if installed)
@@ -462,7 +514,7 @@ impl PackageManagerImpl {
     #[must_use]
     pub fn installation_instructions(manager: &PackageManager) -> String {
         match manager {
-            PackageManager::Brew => "Install Homebrew: /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"".to_string(),
+            PackageManager::Brew | PackageManager::BrewTap | PackageManager::BrewCask => "Install Homebrew: /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"".to_string(),
             PackageManager::Apt => "apt-get is usually pre-installed on Debian/Ubuntu systems".to_string(),
             PackageManager::Yum => "yum is usually pre-installed on RHEL/CentOS systems".to_string(),
             PackageManager::Dnf => "dnf is usually pre-installed on Fedora systems".to_string(),
@@ -503,6 +555,33 @@ mod tests {
                 "@scope/pkg"
             ]
         );
+    }
+
+    fn args(cmd: &Command) -> Vec<String> {
+        std::iter::once(cmd.get_program())
+            .chain(cmd.get_args())
+            .map(|a| a.to_string_lossy().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn brew_tap_and_cask_commands() {
+        let tap = PackageManagerImpl::build_install_command(&PackageManager::BrewTap, "user/repo");
+        assert_eq!(args(&tap), ["brew", "tap", "user/repo"]);
+
+        // The install keeps the tap prefix, the check needs the bare token
+        let name = "user/repo/app";
+        let cask = PackageManagerImpl::build_install_command(&PackageManager::BrewCask, name);
+        assert_eq!(args(&cask), ["brew", "install", "--cask", name]);
+        let check =
+            PackageManagerImpl::build_manager_check_command(&PackageManager::BrewCask, name)
+                .unwrap();
+        assert_eq!(args(&check), ["brew", "list", "--cask", "app"]);
+    }
+
+    #[test]
+    fn empty_binary_name_is_never_found() {
+        assert!(!PackageManagerImpl::check_binary_in_path(""));
     }
 
     #[test]

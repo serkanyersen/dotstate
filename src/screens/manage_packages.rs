@@ -111,6 +111,9 @@ impl ManagePackagesScreen {
                 packages_to_install.push(idx);
             }
         }
+        // Stable sort: taps first, everything else in list order
+        packages_to_install
+            .sort_by_key(|&idx| state.packages.get(idx).map(|p| p.manager.install_order()));
 
         if !packages_to_install.is_empty() {
             let first_idx = packages_to_install[0];
@@ -226,7 +229,8 @@ impl ManagePackagesScreen {
                             state.package_statuses[index] = PackageStatus::Installed;
                         } else if !PackageManagerImpl::is_manager_installed(&pkg_manager) {
                             state.package_statuses[index] = PackageStatus::Error(format!(
-                                "Package not found and package manager '{pkg_manager:?}' is not installed"
+                                "Package not found and package manager '{}' is not installed",
+                                pkg_manager.display_name()
                             ));
                         } else {
                             state.package_statuses[index] = PackageStatus::NotInstalled;
@@ -711,11 +715,16 @@ impl ManagePackagesScreen {
                             // Calculate which tab was clicked based on x-position
                             // Each tab label is "  {name}  " with " " divider
                             let mut x_offset = area.x;
-                            for (i, source) in
-                                self.state.import_available_sources.iter().enumerate()
+                            let first_tab = self.first_visible_import_tab(area.width);
+                            for (i, source) in self
+                                .state
+                                .import_available_sources
+                                .iter()
+                                .enumerate()
+                                .skip(first_tab)
                             {
                                 let tab_width = (source.display_name().len() + 4) as u16; // "  name  "
-                                let divider_width = if i > 0 { 1 } else { 0 }; // " " divider
+                                let divider_width = if i > first_tab { 1 } else { 0 }; // " " divider
                                 let start = x_offset + divider_width;
                                 let end = start + tab_width;
                                 if mouse.column >= start && mouse.column < end {
@@ -939,6 +948,11 @@ impl ManagePackagesScreen {
                 crate::utils::TextInput::with_text(pkg.manager_check.clone().unwrap_or_default());
 
             state.available_managers = PackageManagerImpl::get_available_managers();
+            // Keep the package's own manager selectable even if it isn't installed here,
+            // otherwise saving the form would switch it to another one
+            if !state.available_managers.contains(&pkg.manager) {
+                state.available_managers.insert(0, pkg.manager.clone());
+            }
             state.add_manager = Some(pkg.manager.clone());
             state.add_is_custom = matches!(
                 pkg.manager,
@@ -1088,23 +1102,20 @@ impl ManagePackagesScreen {
                         // Just started, keep waiting
                     }
                     DiscoveryStatus::Complete { source, packages } => {
-                        // Filter out packages that are already added (by binary name)
-                        let existing_binaries: std::collections::HashSet<String> = self
+                        // Filter out packages that are already added
+                        let existing: std::collections::HashSet<String> = self
                             .state
                             .packages
                             .iter()
-                            .map(|p| p.binary_name.to_lowercase())
+                            .map(Package::identity_key)
                             .collect();
+                        let manager = source.to_package_manager();
 
                         let filtered_packages: Vec<_> = packages
                             .into_iter()
                             .filter(|p| {
-                                let binary = p
-                                    .binary_name
-                                    .as_ref()
-                                    .unwrap_or(&p.package_name)
-                                    .to_lowercase();
-                                !existing_binaries.contains(&binary)
+                                let binary = p.binary_name.as_ref().unwrap_or(&p.package_name);
+                                !existing.contains(&manager.identity_key(&p.package_name, binary))
                             })
                             .collect();
 
@@ -1155,6 +1166,10 @@ impl ManagePackagesScreen {
     ) -> Result<ScreenAction> {
         let action = config.keymap.get_action(key.code, key.modifiers);
         let state = &mut self.state;
+        let uses_binary = state
+            .add_manager
+            .as_ref()
+            .is_none_or(PackageManager::uses_binary);
 
         // For plain character keys (no modifiers), ALWAYS insert the character
         // This ensures vim bindings like h/l don't interfere with typing
@@ -1226,7 +1241,13 @@ impl ManagePackagesScreen {
                                 AddPackageField::PackageName
                             }
                         }
-                        AddPackageField::PackageName => AddPackageField::BinaryName,
+                        AddPackageField::PackageName => {
+                            if uses_binary {
+                                AddPackageField::BinaryName
+                            } else {
+                                AddPackageField::Name
+                            }
+                        }
                         AddPackageField::BinaryName => {
                             if state.add_is_custom {
                                 AddPackageField::InstallCommand
@@ -1245,8 +1266,10 @@ impl ManagePackagesScreen {
                         AddPackageField::Name => {
                             if state.add_is_custom {
                                 AddPackageField::ExistenceCheck
-                            } else {
+                            } else if uses_binary {
                                 AddPackageField::BinaryName
+                            } else {
+                                AddPackageField::PackageName
                             }
                         }
                         AddPackageField::Description => AddPackageField::Name,
@@ -1325,29 +1348,28 @@ impl ManagePackagesScreen {
                             return Ok(ScreenAction::Refresh);
                         }
 
-                        // Check for duplicate binary name
-                        let binary_name_lower = binary_name.trim().to_lowercase();
+                        let manager = manager.unwrap(); // Validated
+
+                        // Check for a duplicate: same binary, or same tap/cask
+                        let key = manager.identity_key(&package_name, &binary_name);
                         let duplicate = self.state.packages.iter().enumerate().any(|(idx, pkg)| {
                             // Skip the package being edited
-                            if edit_idx == Some(idx) {
-                                return false;
-                            }
-                            pkg.binary_name.to_lowercase() == binary_name_lower
+                            edit_idx != Some(idx) && pkg.identity_key() == key
                         });
 
                         if duplicate {
-                            warn!(
-                                "Package validation failed: duplicate binary name '{}'",
-                                binary_name
-                            );
-                            self.state.add_validation_error = Some(format!(
-                                "A package with binary '{}' already exists",
-                                binary_name.trim()
-                            ));
+                            warn!("Package validation failed: duplicate package '{}'", key);
+                            self.state.add_validation_error = Some(if uses_binary {
+                                format!(
+                                    "A package with binary '{}' already exists",
+                                    binary_name.trim()
+                                )
+                            } else {
+                                format!("'{}' has already been added", package_name.trim())
+                            });
                             return Ok(ScreenAction::Refresh);
                         }
 
-                        let manager = manager.unwrap(); // Validated
                         let package = PackageService::create_package(PackageCreationParams {
                             name: &name,
                             description: &description,
@@ -1996,8 +2018,14 @@ impl ManagePackagesScreen {
                 .clone()
                 .unwrap_or_else(|| discovered.package_name.clone());
 
+            // Install status is stored by name, so a cask must not share one with a formula
+            let mut name = discovered.package_name.clone();
+            if !manager.uses_binary() && self.state.packages.iter().any(|p| p.name == name) {
+                name = format!("{name} ({})", manager.as_str());
+            }
+
             let package = PackageService::create_package(PackageCreationParams {
-                name: &discovered.package_name,
+                name: &name,
                 description: &discovered.description.clone().unwrap_or_default(),
                 manager: manager.clone(),
                 is_custom: false,
@@ -2098,7 +2126,7 @@ impl ManagePackagesScreen {
                         }
                     };
 
-                    let manager_str = format!("{:?}", package.manager);
+                    let manager_str = package.manager.display_name();
                     let manager_len = manager_str.chars().count();
 
                     // Approximate widths (assume ascii mostly)
@@ -2237,13 +2265,15 @@ impl ManagePackagesScreen {
         }
 
         lines.push(Line::from(""));
-        add_field(&mut lines, "Manager", &format!("{:?}", package.manager));
+        add_field(&mut lines, "Manager", package.manager.display_name());
 
         if let Some(pkg_name) = &package.package_name {
             add_field(&mut lines, "Package Name", pkg_name);
         }
 
-        add_field(&mut lines, "Binary Name", &package.binary_name);
+        if package.manager.uses_binary() {
+            add_field(&mut lines, "Binary Name", &package.binary_name);
+        }
 
         // Status
         lines.push(Line::from(""));
@@ -2266,9 +2296,9 @@ impl ManagePackagesScreen {
                     lines.push(Line::from(""));
                     lines.push(Line::from(vec![Span::styled(
                         format!(
-                            "{} Package manager '{:?}' is not installed",
+                            "{} Package manager '{}' is not installed",
                             icons.warning(),
-                            package.manager
+                            package.manager.display_name()
                         ),
                         t.warning_style(),
                     )]));
@@ -2395,10 +2425,20 @@ impl ManagePackagesScreen {
         let t = theme();
         // Make popup larger to fit all fields, especially for custom packages
         let popup_height = if self.state.add_is_custom { 60 } else { 50 };
+        let uses_binary = self
+            .state
+            .add_manager
+            .as_ref()
+            .is_none_or(PackageManager::uses_binary);
+        // The manager list wraps, so its height depends on the popup width (80%, at least 60)
+        let popup_width = (area.width * 80 / 100).max(60).min(area.width);
+        let manager_rows = self.manager_selection_rows(popup_width.saturating_sub(4));
         // Constraint sum: 1(title) + 3(name) + 3(desc) + 4(manager)
         //   + custom: 3+3+3 = 9, managed: 3+3 = 6
         //   + 0/2(err) + 0(spacer) + 2(footer) + 2(borders)
-        let min_height = if self.state.add_is_custom { 26 } else { 23 };
+        // The manager list is taller than 4 only when it needs more than 2 rows
+        let min_height =
+            if self.state.add_is_custom { 26 } else { 23 } + manager_rows.saturating_sub(2);
         let Some(result) = Popup::new()
             .width(80)
             .height(popup_height)
@@ -2419,10 +2459,10 @@ impl ManagePackagesScreen {
 
         // Build constraints dynamically based on package type
         let mut constraints = vec![
-            Constraint::Length(1), // Title
-            Constraint::Length(3), // Name
-            Constraint::Length(3), // Description
-            Constraint::Length(4), // Manager selection
+            Constraint::Length(1),                       // Title
+            Constraint::Length(3),                       // Name
+            Constraint::Length(3),                       // Description
+            Constraint::Length(manager_rows.max(2) + 2), // Manager selection
         ];
 
         if self.state.add_is_custom {
@@ -2433,7 +2473,9 @@ impl ManagePackagesScreen {
         } else {
             // Managed packages: Package Name, Binary Name
             constraints.push(Constraint::Length(3)); // Package name
-            constraints.push(Constraint::Length(3)); // Binary name
+            if uses_binary {
+                constraints.push(Constraint::Length(3)); // Binary name
+            }
         }
 
         // Error message (if any)
@@ -2527,19 +2569,25 @@ impl ManagePackagesScreen {
                 .push((chunks[current_chunk], AddPackageField::PackageName));
             let widget = TextInputWidget::new(&self.state.add_package_name_input)
                 .title("Package Name")
-                .placeholder("Package name in manager (e.g., 'eza')")
+                .placeholder(match self.state.add_manager {
+                    Some(PackageManager::BrewTap) => "Tap to add (e.g., 'user/repo')",
+                    Some(PackageManager::BrewCask) => "Cask name (e.g., 'ghostty')",
+                    _ => "Package name in manager (e.g., 'eza')",
+                })
                 .focused(self.state.add_focused_field == AddPackageField::PackageName);
             frame.render_text_input_widget(widget, chunks[current_chunk]);
             current_chunk += 1;
 
-            self.add_field_areas
-                .push((chunks[current_chunk], AddPackageField::BinaryName));
-            let widget = TextInputWidget::new(&self.state.add_binary_name_input)
-                .title("Binary Name")
-                .placeholder("Binary name to check (e.g., 'eza')")
-                .focused(self.state.add_focused_field == AddPackageField::BinaryName);
-            frame.render_text_input_widget(widget, chunks[current_chunk]);
-            current_chunk += 1;
+            if uses_binary {
+                self.add_field_areas
+                    .push((chunks[current_chunk], AddPackageField::BinaryName));
+                let widget = TextInputWidget::new(&self.state.add_binary_name_input)
+                    .title("Binary Name")
+                    .placeholder("Binary name to check (e.g., 'eza')")
+                    .focused(self.state.add_focused_field == AddPackageField::BinaryName);
+                frame.render_text_input_widget(widget, chunks[current_chunk]);
+                current_chunk += 1;
+            }
         }
 
         // Validation error message (if any)
@@ -2564,6 +2612,23 @@ impl ManagePackagesScreen {
         Ok(())
     }
 
+    /// Number of rows the manager checkboxes take when wrapped to `width` columns.
+    /// Must wrap the same way as `render_manager_selection`.
+    fn manager_selection_rows(&self, width: u16) -> u16 {
+        let width = width as usize;
+        let mut rows = 1;
+        let mut x = 0;
+        for manager in &self.state.available_managers {
+            let checkbox_width = "[x]  ".len() + manager.display_name().len();
+            if x > 0 && x + checkbox_width > width {
+                x = 0;
+                rows += 1;
+            }
+            x += checkbox_width;
+        }
+        rows
+    }
+
     fn render_manager_selection(&mut self, frame: &mut Frame, area: Rect) -> Result<()> {
         // Initialize available managers if empty
         if self.state.available_managers.is_empty() {
@@ -2582,7 +2647,7 @@ impl ManagePackagesScreen {
             .enumerate()
             .map(|(idx, manager)| {
                 let is_selected = self.state.add_manager_selected == idx;
-                let label = format!("{manager:?}");
+                let label = manager.display_name().to_string();
                 (label, is_selected)
             })
             .collect();
@@ -3046,11 +3111,14 @@ impl ManagePackagesScreen {
 
         let tabs_focused = self.state.import_focus == ImportFocus::Tabs;
 
+        let first_tab = self.first_visible_import_tab(area.width);
+
         // Build tab titles with padding and background color (like ratatui example)
         let titles: Vec<Line> = self
             .state
             .import_available_sources
             .iter()
+            .skip(first_tab)
             .map(|source| {
                 Line::from(format!("  {}  ", source.display_name()))
                     .fg(t.text_muted)
@@ -3067,12 +3135,35 @@ impl ManagePackagesScreen {
 
         // Build the tabs widget (like ratatui example)
         let tabs = Tabs::new(titles)
-            .select(self.state.import_active_tab)
+            .select(self.state.import_active_tab.saturating_sub(first_tab))
             .highlight_style(highlight_style)
             .padding("", "")
             .divider(" ");
 
         frame.render_widget(tabs, area);
+    }
+
+    /// First import tab to draw so that the active one fits in `width` columns.
+    fn first_visible_import_tab(&self, width: u16) -> usize {
+        let active = self.state.import_active_tab;
+        let mut used = 0;
+        let mut first = active;
+        for (i, source) in self
+            .state
+            .import_available_sources
+            .iter()
+            .enumerate()
+            .take(active + 1)
+            .rev()
+        {
+            // "  name  " plus the divider after it
+            used += source.display_name().len() + 5;
+            if i < active && used > width as usize + 1 {
+                break;
+            }
+            first = i;
+        }
+        first
     }
 
     /// Get the border style for import content areas (matches selected tab)
@@ -3257,5 +3348,88 @@ impl ManagePackagesScreen {
 
         Footer::render(frame, area, &footer_text)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::DiscoverySource;
+
+    fn package(name: &str, manager: PackageManager) -> Package {
+        Package {
+            name: name.to_string(),
+            description: None,
+            manager,
+            package_name: Some(name.to_string()),
+            binary_name: String::new(),
+            install_command: None,
+            existence_check: None,
+            manager_check: None,
+        }
+    }
+
+    #[test]
+    fn missing_taps_are_installed_first() {
+        let mut screen = ManagePackagesScreen::new();
+        screen.state.packages = vec![
+            package("eza", PackageManager::Brew),
+            package("ghostty", PackageManager::BrewCask),
+            package("user/repo", PackageManager::BrewTap),
+        ];
+        screen.state.package_statuses = vec![PackageStatus::NotInstalled; 3];
+        screen.start_installing_missing_packages();
+        let InstallationStep::Installing {
+            package_index,
+            packages_to_install,
+            ..
+        } = &screen.state.installation_step
+        else {
+            panic!("installation should have started");
+        };
+        assert_eq!(*package_index, 2);
+        assert_eq!(packages_to_install, &[0, 1]);
+    }
+
+    #[test]
+    fn editing_keeps_a_manager_that_is_not_installed() {
+        let mut screen = ManagePackagesScreen::new();
+        // At most one of these is installed on any machine running the tests
+        for manager in [PackageManager::Apt, PackageManager::Pacman] {
+            screen.state.packages = vec![package("git", manager.clone())];
+            screen.start_edit_package(0).unwrap();
+            let state = &screen.state;
+            assert_eq!(
+                state.available_managers[state.add_manager_selected],
+                manager
+            );
+        }
+    }
+
+    #[test]
+    fn active_import_tab_is_always_visible() {
+        let mut screen = ManagePackagesScreen::new();
+        screen.state.import_available_sources = vec![
+            DiscoverySource::Homebrew,
+            DiscoverySource::BrewTap,
+            DiscoverySource::BrewCask,
+            DiscoverySource::Cargo,
+        ];
+        let width = |tabs: std::ops::RangeInclusive<usize>, screen: &ManagePackagesScreen| {
+            screen.state.import_available_sources[tabs]
+                .iter()
+                .map(|s| s.display_name().len() + 5)
+                .sum::<usize>()
+                - 1
+        };
+        for columns in [20, 30, 40, 60] {
+            for active in 0..4 {
+                screen.state.import_active_tab = active;
+                let first = screen.first_visible_import_tab(columns);
+                assert!(width(first..=active, &screen) <= columns as usize);
+                // No earlier tab would have fit
+                assert!(first == 0 || width(first - 1..=active, &screen) > columns as usize);
+            }
+        }
     }
 }

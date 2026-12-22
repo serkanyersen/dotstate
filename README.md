@@ -69,7 +69,7 @@ Managing dotfiles can be a pain. You want your `.zshrc`, `.vimrc`, and other con
 ### 📦 Package Management
 
 - **CLI Tool Tracking**: Define and track CLI tools and dependencies per profile
-- **Multi-Manager Support**: Works with Homebrew, Cargo, npm, pip, and more
+- **Multi-Manager Support**: Works with Homebrew (including taps and casks), Cargo, npm, Bun, pip, and more
 - **Installation Flow**: Check what's missing and install with one command
 - **Custom Packages**: Support for custom installation scripts
 

@@ -1,5 +1,5 @@
 use crate::utils::package_manager::PackageManagerImpl;
-use crate::utils::profile_manifest::Package;
+use crate::utils::profile_manifest::{Package, PackageManager};
 use anyhow::Result;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Stdio};
@@ -39,7 +39,7 @@ impl PackageInstaller {
                         let error = if success {
                             None
                         } else {
-                            Some("Installation failed".to_string())
+                            Some(Self::install_failure_message(package))
                         };
                         let _ = tx.send(InstallationStatus::Complete { success, error });
                     }
@@ -57,6 +57,15 @@ impl PackageInstaller {
                     error: Some(e.to_string()),
                 });
             }
+        }
+    }
+
+    fn install_failure_message(package: &Package) -> String {
+        match (&package.manager, &package.package_name) {
+            (PackageManager::BrewCask, Some(name)) => format!(
+                "Installation failed. If this cask needs your password, run it in a terminal: brew install --cask {name}"
+            ),
+            _ => "Installation failed".to_string(),
         }
     }
 
@@ -202,23 +211,25 @@ impl PackageInstaller {
 
         // First, try binary check (no manager required)
         // This works even if package was installed manually
-        debug!(
-            "Checking if binary '{}' exists in PATH for package {}",
-            package.binary_name, package.name
-        );
-        let binary_check_cmd = format!("which {}", package.binary_name);
-        if PackageManagerImpl::check_binary_in_path(&package.binary_name) {
-            debug!("Package {} found via binary check", package.name);
-            return Ok((
-                true,
-                Some(binary_check_cmd),
-                Some("Binary found in PATH".to_string()),
+        if package.manager.uses_binary() {
+            debug!(
+                "Checking if binary '{}' exists in PATH for package {}",
+                package.binary_name, package.name
+            );
+            let binary_check_cmd = format!("which {}", package.binary_name);
+            if PackageManagerImpl::check_binary_in_path(&package.binary_name) {
+                debug!("Package {} found via binary check", package.name);
+                return Ok((
+                    true,
+                    Some(binary_check_cmd),
+                    Some("Binary found in PATH".to_string()),
+                ));
+            }
+            debug!("Binary '{}' not found in PATH", package.binary_name);
+            check_attempts.push(format!(
+                "Binary check: `{binary_check_cmd}` - not found in PATH"
             ));
         }
-        debug!("Binary '{}' not found in PATH", package.binary_name);
-        check_attempts.push(format!(
-            "Binary check: `{binary_check_cmd}` - not found in PATH"
-        ));
 
         // Binary check failed, try manager-native check if available
         // This requires the manager to be installed
@@ -282,7 +293,6 @@ impl PackageInstaller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::profile_manifest::{Package, PackageManager};
 
     fn custom_pkg(name: &str, binary_name: &str, existence_check: Option<&str>) -> Package {
         Package {

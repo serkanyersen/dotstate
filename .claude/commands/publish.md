@@ -75,7 +75,7 @@ If documentation updates are needed, ask the user if they want to:
 
 ## Step 5: Bump Version in Cargo.toml
 
-Update the version field in Cargo.toml to the new version.
+Update the version field in Cargo.toml to the new version, then run `cargo update --workspace` to sync `Cargo.lock`. The crates.io and Nix builds use the lock file as is and fail if its version is stale.
 
 ## Step 6: Process Changelog
 
@@ -111,12 +111,14 @@ Example structure after update:
 - ...
 ```
 
+Add the release to `website/src/pages/changelog.astro` too: the newest entry shows `v{version}` from Cargo.toml with the `current` badge, so give the previous entry its literal version and drop its badge.
+
 ## Step 7: Commit Version Bump
 
 Stage and commit ONLY the version bump files, don't add Co-Author attribution:
 
 ```bash
-git add Cargo.toml CHANGELOG.md
+git add Cargo.toml Cargo.lock CHANGELOG.md website/src/pages/changelog.astro
 git commit -m "chore: bump version to v{VERSION}"
 ```
 

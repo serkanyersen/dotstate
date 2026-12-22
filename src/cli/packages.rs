@@ -13,6 +13,7 @@ use crate::cli::common::{
     prompt_select_with_suffix, prompt_string, prompt_string_optional, CliContext,
 };
 use crate::services::{PackageCheckStatus, PackageCreationParams, PackageService};
+use crate::utils::profile_manifest::PackageManager;
 use anyhow::Result;
 use clap::Subcommand;
 
@@ -35,7 +36,7 @@ pub enum PackagesCommand {
         /// Package display name
         #[arg(short, long)]
         name: Option<String>,
-        /// Package manager (brew, cargo, apt, npm, pip, custom, etc.)
+        /// Package manager (brew, brew-tap, brew-cask, cargo, apt, npm, bun, pip, custom, etc.)
         #[arg(short, long)]
         manager: Option<String>,
         /// Binary name to check for existence
@@ -44,7 +45,7 @@ pub enum PackagesCommand {
         /// Optional description
         #[arg(long)]
         description: Option<String>,
-        /// Package name in the manager (defaults to binary name)
+        /// Package name in the manager (defaults to binary name, or to name for taps and casks)
         #[arg(long)]
         package_name: Option<String>,
         /// Install command (required for custom manager)
@@ -136,10 +137,10 @@ fn cmd_help(command: Option<String>) -> Result<()> {
             println!("Options:");
             println!("  -p, --profile <NAME>       Target profile (defaults to active profile)");
             println!("  -n, --name <NAME>          Package display name");
-            println!("  -m, --manager <MANAGER>    Package manager (brew, cargo, apt, npm, pip, custom, etc.)");
+            println!("  -m, --manager <MANAGER>    Package manager (brew, brew-tap, brew-cask, cargo, apt, npm, bun, pip, custom, etc.)");
             println!("  -b, --binary <NAME>        Binary name to check for existence");
             println!("      --description <TEXT>   Optional description");
-            println!("      --package-name <NAME>  Package name in the manager (defaults to binary name)");
+            println!("      --package-name <NAME>  Package name in the manager (defaults to binary name, or to name for taps and casks)");
             println!(
                 "      --install-command <CMD>  Install command (required for custom manager)"
             );
@@ -149,6 +150,8 @@ fn cmd_help(command: Option<String>) -> Result<()> {
             println!();
             println!("Examples:");
             println!("  dotstate packages add -n ripgrep -m brew -b rg");
+            println!("  dotstate packages add -n user/repo -m brew-tap");
+            println!("  dotstate packages add -n ghostty -m brew-cask");
             println!("  dotstate packages add --profile Work -n neovim -m apt -b nvim");
             println!("  dotstate packages add  # Interactive mode");
         }
@@ -240,7 +243,7 @@ fn cmd_list(profile: Option<String>, verbose: bool) -> Result<()> {
     let mut missing_count = 0;
 
     for package in &packages {
-        let manager_str = format!("{:?}", package.manager).to_lowercase();
+        let manager_str = package.manager.as_str();
 
         if is_active {
             // Check installation status for active profile
@@ -275,7 +278,9 @@ fn cmd_list(profile: Option<String>, verbose: bool) -> Result<()> {
                 if let Some(ref pkg_name) = package.package_name {
                     println!("    Package: {pkg_name}");
                 }
-                println!("    Binary: {}", package.binary_name);
+                if package.manager.uses_binary() {
+                    println!("    Binary: {}", package.binary_name);
+                }
                 if let Some(ref desc) = package.description {
                     println!("    Description: {desc}");
                 }
@@ -288,7 +293,7 @@ fn cmd_list(profile: Option<String>, verbose: bool) -> Result<()> {
                 println!("    Status: {status_str}");
                 println!();
             } else {
-                println!("  {:<12} {:<8} {}", package.name, manager_str, status_str);
+                println!("  {:<12} {:<9} {}", package.name, manager_str, status_str);
             }
         } else {
             // Non-active profile - no status checks
@@ -298,7 +303,9 @@ fn cmd_list(profile: Option<String>, verbose: bool) -> Result<()> {
                 if let Some(ref pkg_name) = package.package_name {
                     println!("    Package: {pkg_name}");
                 }
-                println!("    Binary: {}", package.binary_name);
+                if package.manager.uses_binary() {
+                    println!("    Binary: {}", package.binary_name);
+                }
                 if let Some(ref desc) = package.description {
                     println!("    Description: {desc}");
                 }
@@ -372,28 +379,36 @@ fn cmd_add(
     let manager = match manager {
         Some(m) => parse_manager(&m).ok_or_else(|| {
             anyhow::anyhow!(
-                "Invalid manager '{m}'. Valid: brew, apt, cargo, npm, pip, custom, etc."
+                "Invalid manager '{m}'. Valid: {}",
+                PackageManager::ALL.map(|m| m.as_str()).join(", ")
             )
         })?,
         None => prompt_manager(is_active)?,
     };
 
-    let is_custom = matches!(
-        manager,
-        crate::utils::profile_manifest::PackageManager::Custom
-    );
+    let is_custom = matches!(manager, PackageManager::Custom);
 
+    let uses_binary = manager.uses_binary();
     let binary = match binary {
-        Some(b) => b,
-        None => prompt_string("Binary name", None)?,
+        Some(b) if uses_binary => b,
+        Some(_) => {
+            print_warning(&format!(
+                "Ignoring --binary: {} packages are not detected by a binary",
+                manager.as_str()
+            ));
+            String::new()
+        }
+        None if uses_binary => prompt_string("Binary name", None)?,
+        None => String::new(),
     };
 
-    // For non-custom, get package_name (defaults to binary)
+    // For non-custom, get package_name (defaults to binary, or to name if there is no binary)
     let pkg_name = if is_custom {
         String::new()
     } else {
         match package_name {
             Some(p) => p,
+            None if !uses_binary => name.clone(),
             None => prompt_string("Package name in manager", Some(&binary))?,
         }
     };
@@ -487,7 +502,7 @@ fn cmd_remove(profile: Option<String>, yes: bool, name: Option<String>) -> Resul
     let (index, package_name, manager_str) = if let Some(ref n) = name {
         // Find by name
         if let Some(i) = packages.iter().position(|p| p.name == *n) {
-            let mgr = format!("{:?}", packages[i].manager).to_lowercase();
+            let mgr = packages[i].manager.as_str();
             (i, n.clone(), mgr)
         } else {
             print_error(&format!(
@@ -501,7 +516,7 @@ fn cmd_remove(profile: Option<String>, yes: bool, name: Option<String>) -> Resul
         let options: Vec<(String, Option<String>)> = packages
             .iter()
             .map(|p| {
-                let mgr = format!("{:?}", p.manager).to_lowercase();
+                let mgr = p.manager.as_str();
                 let suffix = format!("({mgr})");
                 (p.name.clone(), Some(suffix))
             })
@@ -513,7 +528,7 @@ fn cmd_remove(profile: Option<String>, yes: bool, name: Option<String>) -> Resul
             .collect();
 
         let selected = prompt_select_with_suffix("Package", &options_ref)?;
-        let mgr = format!("{:?}", packages[selected].manager).to_lowercase();
+        let mgr = packages[selected].manager.as_str();
         (selected, packages[selected].name.clone(), mgr)
     };
 
@@ -575,7 +590,7 @@ fn cmd_check(profile: Option<String>) -> Result<()> {
     let mut errors = 0;
 
     for package in &packages {
-        let manager_str = format!("{:?}", package.manager).to_lowercase();
+        let manager_str = package.manager.as_str();
         let result = PackageService::check_package(package);
 
         let (is_installed, status_str) = match result.status {
@@ -590,7 +605,7 @@ fn cmd_check(profile: Option<String>) -> Result<()> {
             PackageCheckStatus::Error(ref e) => {
                 errors += 1;
                 // Print inline for errors
-                println!("  {:<12} {:<8} ? {}", package.name, manager_str, e);
+                println!("  {:<12} {:<9} ? {}", package.name, manager_str, e);
                 continue;
             }
             PackageCheckStatus::Unknown => {
@@ -610,7 +625,7 @@ fn cmd_check(profile: Option<String>) -> Result<()> {
             );
         }
 
-        println!("  {:<12} {:<8} {}", package.name, manager_str, status_str);
+        println!("  {:<12} {:<9} {}", package.name, manager_str, status_str);
     }
 
     println!();
@@ -663,13 +678,16 @@ fn cmd_install(profile: Option<String>, verbose: bool) -> Result<()> {
     }
 
     // Find missing packages
-    let missing: Vec<_> = packages
+    let mut missing: Vec<_> = packages
         .iter()
         .filter(|p| {
             let result = PackageService::check_package(p);
             matches!(result.status, PackageCheckStatus::NotInstalled)
         })
         .collect();
+
+    // Stable sort: taps first, everything else in the order it was added
+    missing.sort_by_key(|p| p.manager.install_order());
 
     if missing.is_empty() {
         print_success("All packages are already installed");
@@ -686,7 +704,7 @@ fn cmd_install(profile: Option<String>, verbose: bool) -> Result<()> {
     let mut fail_count = 0;
 
     for package in missing {
-        let manager_str = format!("{:?}", package.manager).to_lowercase();
+        let manager_str = package.manager.as_str();
 
         if verbose {
             println!("Installing {} ({})...", package.name, manager_str);

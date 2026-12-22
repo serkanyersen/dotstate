@@ -324,25 +324,6 @@ pub fn prompt_confirm(message: &str) -> Result<bool> {
 // Package Manager Helpers
 // =============================================================================
 
-/// Get all supported package managers (for non-active profiles).
-fn all_package_managers() -> Vec<PackageManager> {
-    vec![
-        PackageManager::Brew,
-        PackageManager::Apt,
-        PackageManager::Yum,
-        PackageManager::Dnf,
-        PackageManager::Pacman,
-        PackageManager::Snap,
-        PackageManager::Cargo,
-        PackageManager::Npm,
-        PackageManager::Bun,
-        PackageManager::Pip,
-        PackageManager::Pip3,
-        PackageManager::Gem,
-        PackageManager::Custom,
-    ]
-}
-
 /// Prompt for package manager selection.
 ///
 /// For active profiles: shows only managers available on current OS with "(installed)" markers.
@@ -359,34 +340,19 @@ pub fn prompt_manager(is_active_profile: bool) -> Result<PackageManager> {
     let managers = if is_active_profile {
         PackageService::get_available_managers()
     } else {
-        all_package_managers()
+        PackageManager::ALL.to_vec()
     };
 
     let options: Vec<(&str, Option<&str>)> = managers
         .iter()
         .map(|m| {
-            let name = match m {
-                PackageManager::Brew => "brew",
-                PackageManager::Apt => "apt",
-                PackageManager::Yum => "yum",
-                PackageManager::Dnf => "dnf",
-                PackageManager::Pacman => "pacman",
-                PackageManager::Snap => "snap",
-                PackageManager::Cargo => "cargo",
-                PackageManager::Npm => "npm",
-                PackageManager::Bun => "bun",
-                PackageManager::Pip => "pip",
-                PackageManager::Pip3 => "pip3",
-                PackageManager::Gem => "gem",
-                PackageManager::Custom => "custom",
-            };
             // Only show "(installed)" markers for active profile
             let suffix = if is_active_profile && PackageService::is_manager_installed(m) {
                 Some("(installed)")
             } else {
                 None
             };
-            (name, suffix)
+            (m.as_str(), suffix)
         })
         .collect();
 
@@ -403,21 +369,11 @@ pub fn prompt_manager(is_active_profile: bool) -> Result<PackageManager> {
 /// The parsed `PackageManager`, or None if invalid
 #[must_use]
 pub fn parse_manager(s: &str) -> Option<PackageManager> {
-    match s.to_lowercase().as_str() {
-        "brew" | "homebrew" => Some(PackageManager::Brew),
-        "apt" | "apt-get" => Some(PackageManager::Apt),
-        "yum" => Some(PackageManager::Yum),
-        "dnf" => Some(PackageManager::Dnf),
-        "pacman" => Some(PackageManager::Pacman),
-        "snap" => Some(PackageManager::Snap),
-        "cargo" => Some(PackageManager::Cargo),
-        "npm" => Some(PackageManager::Npm),
-        "bun" => Some(PackageManager::Bun),
-        "pip" => Some(PackageManager::Pip),
-        "pip3" => Some(PackageManager::Pip3),
-        "gem" => Some(PackageManager::Gem),
-        "custom" => Some(PackageManager::Custom),
-        _ => None,
+    let s = s.to_lowercase();
+    match s.as_str() {
+        "homebrew" => Some(PackageManager::Brew),
+        "apt-get" => Some(PackageManager::Apt),
+        _ => PackageManager::ALL.into_iter().find(|m| m.as_str() == s),
     }
 }
 
@@ -432,5 +388,16 @@ mod tests {
         let _ = format!("\u{2717} {}", "test"); // X mark
         let _ = format!("\u{26A0}\u{FE0F} {}", "test"); // warning sign
         let _ = format!("\u{2139}\u{FE0F} {}", "test"); // info sign
+    }
+
+    #[test]
+    fn parse_manager_accepts_every_identifier_and_alias() {
+        use super::{parse_manager, PackageManager};
+        for manager in PackageManager::ALL {
+            assert_eq!(parse_manager(manager.as_str()), Some(manager.clone()));
+        }
+        assert_eq!(parse_manager("Homebrew"), Some(PackageManager::Brew));
+        assert_eq!(parse_manager("apt-get"), Some(PackageManager::Apt));
+        assert_eq!(parse_manager("nope"), None);
     }
 }

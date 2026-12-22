@@ -61,6 +61,15 @@ pub struct PackageCreationParams<'a> {
     pub manager_check: &'a str,
 }
 
+/// Whether a tap name has the `user/repo` form Homebrew requires.
+fn is_valid_tap_name(name: &str) -> bool {
+    let parts: Vec<&str> = name.trim().split('/').collect();
+    parts.len() == 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && !p.starts_with('-') && !p.contains(char::is_whitespace))
+}
+
 pub struct PackageService;
 
 impl PackageService {
@@ -133,8 +142,8 @@ impl PackageService {
                     );
                     PackageCheckResult {
                         status: PackageCheckStatus::Error(format!(
-                            "Package not found and package manager '{:?}' is not installed",
-                            package.manager
+                            "Package not found and package manager '{}' is not installed",
+                            package.manager.display_name()
                         )),
                         used_fallback: false,
                     }
@@ -181,7 +190,7 @@ impl PackageService {
             };
         }
 
-        if binary_name.trim().is_empty() {
+        if binary_name.trim().is_empty() && manager.is_none_or(PackageManager::uses_binary) {
             warn!("Package validation failed: binary_name is empty");
             return PackageValidation {
                 is_valid: false,
@@ -219,6 +228,15 @@ impl PackageService {
                     ),
                 };
             }
+
+            if matches!(manager, Some(PackageManager::BrewTap)) && !is_valid_tap_name(package_name)
+            {
+                warn!("Package validation failed: '{package_name}' is not a tap name");
+                return PackageValidation {
+                    is_valid: false,
+                    error_message: Some("Tap name must look like 'user/repo'".to_string()),
+                };
+            }
         }
 
         PackageValidation {
@@ -240,6 +258,12 @@ impl PackageService {
     /// The created package.
     #[must_use]
     pub fn create_package(params: PackageCreationParams) -> Package {
+        let binary_name = if params.manager.uses_binary() {
+            params.binary_name.trim().to_string()
+        } else {
+            String::new()
+        };
+
         Package {
             name: params.name.trim().to_string(),
             description: if params.description.trim().is_empty() {
@@ -253,7 +277,7 @@ impl PackageService {
             } else {
                 Some(params.package_name.trim().to_string())
             },
-            binary_name: params.binary_name.trim().to_string(),
+            binary_name,
             install_command: if params.is_custom {
                 Some(params.install_command.trim().to_string())
             } else {
@@ -548,5 +572,54 @@ mod tests {
         assert_eq!(package.binary_name, "git");
         assert_eq!(package.package_name, Some("git".to_string()));
         assert!(package.install_command.is_none());
+    }
+
+    #[test]
+    fn taps_and_casks_do_not_need_a_binary() {
+        for (manager, package_name) in [
+            (PackageManager::BrewTap, "user/repo"),
+            (PackageManager::BrewCask, "ghostty"),
+        ] {
+            let result = PackageService::validate_package(
+                "name",
+                "",
+                false,
+                package_name,
+                "",
+                Some(&manager),
+            );
+            assert!(result.is_valid, "{manager:?}: {:?}", result.error_message);
+        }
+    }
+
+    #[test]
+    fn tap_name_must_be_user_slash_repo() {
+        for name in ["repo", "a/b/c", "/repo", "user/", "--force/repo", "a b/c"] {
+            let result = PackageService::validate_package(
+                "name",
+                "",
+                false,
+                name,
+                "",
+                Some(&PackageManager::BrewTap),
+            );
+            assert!(!result.is_valid, "'{name}' should be rejected");
+        }
+    }
+
+    #[test]
+    fn create_package_drops_binary_for_casks() {
+        let package = PackageService::create_package(PackageCreationParams {
+            name: "Ghostty",
+            description: "",
+            manager: PackageManager::BrewCask,
+            is_custom: false,
+            package_name: "ghostty",
+            binary_name: "ghostty",
+            install_command: "",
+            existence_check: "",
+            manager_check: "",
+        });
+        assert_eq!(package.binary_name, "");
     }
 }
