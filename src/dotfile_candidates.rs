@@ -274,6 +274,11 @@ pub const DEFAULT_DOTFILES: &[DotfileCandidate] = &[
         path: ".gemini/skills",
         description: "Gemini global skills directory (usable across projects).",
     },
+    // Rovo CLI
+    DotfileCandidate {
+        path: ".rovo/skills",
+        description: "Rovo CLI global skills directory (usable across projects).",
+    },
     // cursor
     DotfileCandidate {
         path: ".cursor/skills",

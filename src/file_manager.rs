@@ -358,6 +358,25 @@ mod tests {
     }
 
     #[test]
+    fn test_default_scan_only_suggests_rovo_skills() {
+        let home = TempDir::new().unwrap();
+        let fm = FileManager {
+            home_dir: home.path().to_path_buf(),
+        };
+        let paths = crate::dotfile_candidates::get_default_dotfile_paths();
+
+        fs::create_dir_all(home.path().join(".rovo/sessions")).unwrap();
+        File::create(home.path().join(".rovo/config.yml")).unwrap();
+        assert!(fm.scan_dotfiles(&paths).is_empty());
+
+        fs::create_dir(home.path().join(".rovo/skills")).unwrap();
+        let found = fm.scan_dotfiles(&paths);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].relative_path, PathBuf::from(".rovo/skills"));
+        assert!(!found[0].synced);
+    }
+
+    #[test]
     fn test_is_symlink() {
         let temp_dir = TempDir::new().unwrap();
         let fm = FileManager::new().unwrap();
